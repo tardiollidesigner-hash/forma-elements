@@ -84,7 +84,17 @@ done
 ADDONS="${AVAILABLE# }"
 if [ -z "$ADDONS" ]; then check falha "nenhum addon disponível para testar"; fi
 for addon in $ADDONS; do
-  if wp plugin install "$addon" --activate; then check ok "ativou $addon"; else check falha "ativou $addon"; fi
+  # Em dois passos: "install --activate" responde sucesso mesmo quando a ativação falha.
+  if OUT=$(wp plugin install "$addon" 2>&1 && wp plugin activate "$addon" --debug=plugin 2>&1) \
+    && wp plugin is-active "$addon"; then
+    check ok "ativou $addon"
+  else
+    check falha "ativou $addon"
+    echo "::warning title=Saída da ativação de $addon::$(tail -c 2500 <<<"$OUT" | tr '\n' '|')"
+    if [ -f "$WP_DIR/wp-content/debug.log" ]; then
+      echo "::warning title=debug.log após $addon::$(tail -c 2500 "$WP_DIR/wp-content/debug.log" | tr '\n' '|')"
+    fi
+  fi
 done
 ADDONS="$ADDONS" wp eval '
   $per_plugin = [];
