@@ -70,6 +70,19 @@ echo "::endgroup::"
 
 echo "::group::Addons de Elementor"
 # A ativação pelo WP-CLI respeita o "Requires Plugins: elementor" dos addons (WordPress 6.5+).
+# Addon que o WordPress.org tirou do ar não dá para baixar: vira aviso e sai do teste. Qualquer
+# outra falha (rede, erro na ativação) continua reprovando.
+AVAILABLE=""
+for addon in $ADDONS; do
+  INFO=$(curl -sS --retry 3 "https://api.wordpress.org/plugins/info/1.0/$addon.json" || true)
+  if grep -q '"error":"closed"' <<<"$INFO"; then
+    echo "::warning title=Addon fora do ar::$addon foi fechado no WordPress.org e ficou fora deste teste"
+  else
+    AVAILABLE="$AVAILABLE $addon"
+  fi
+done
+ADDONS="${AVAILABLE# }"
+if [ -z "$ADDONS" ]; then check falha "nenhum addon disponível para testar"; fi
 for addon in $ADDONS; do
   if wp plugin install "$addon" --activate; then check ok "ativou $addon"; else check falha "ativou $addon"; fi
 done
@@ -86,6 +99,29 @@ ADDONS="$ADDONS" wp eval '
     $count = $per_plugin[ $addon ] ?? 0;
     echo ( $count ? "OK    " : "::error title=Teste::FALHA " ) . "$addon registrou $count widgets\n";
     $missing += $count ? 0 : 1;
+  }
+  if ( $missing ) {
+    // Pistas para achar a causa sem precisar do log completo.
+    global $wp_filter;
+    $hooked = [];
+    foreach ( $wp_filter["elementor/widgets/register"]->callbacks ?? [] as $callbacks ) {
+      foreach ( $callbacks as $callback ) {
+        $f = $callback["function"];
+        $hooked[] = is_array( $f ) ? ( is_object( $f[0] ) ? get_class( $f[0] ) : $f[0] ) : ( is_string( $f ) ? $f : "closure" );
+      }
+    }
+    $eael = get_option( "eael_save_settings" );
+    echo "::warning title=Diagnóstico dos addons::" . wp_json_encode( [
+      "php"           => PHP_VERSION,
+      "wp"            => get_bloginfo( "version" ),
+      "widgets"       => $per_plugin,
+      "ativos"        => get_option( "active_plugins" ),
+      "eael_versao"   => defined( "EAEL_PLUGIN_VERSION" ) ? EAEL_PLUGIN_VERSION : null,
+      "eael_caminho"  => defined( "EAEL_PLUGIN_PATH" ) ? EAEL_PLUGIN_PATH : null,
+      "eael_opcao"    => is_array( $eael ) ? count( array_filter( $eael ) ) . "/" . count( $eael ) : $eael,
+      "eael_iniciado" => class_exists( "Essential_Addons_Elementor\\Classes\\Bootstrap", false ),
+      "ganchos"       => array_count_values( array_filter( $hooked, fn( $c ) => 0 !== strpos( $c, "Elementor" ) ) ),
+    ] ) . "\n";
   }
   exit( $missing ? 1 : 0 );
 ' || FAILED=1
@@ -109,8 +145,10 @@ trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 sleep 2
 
 HTML=$(curl -sS --fail "$URL/?page_id=$PAGE_ID")
-for needle in "Forma smoke heading" "elementor-widget-heading" "elementor-widget-animated-headline" \
-  "elementor-widget-elementskit-heading" "elementor-widget-ha-card"; do
+NEEDLES=("Forma smoke heading" "elementor-widget-heading" "elementor-widget-animated-headline")
+case " $ADDONS " in *" elementskit-lite "*) NEEDLES+=("elementor-widget-elementskit-heading") ;; esac
+case " $ADDONS " in *" happy-elementor-addons "*) NEEDLES+=("elementor-widget-ha-card") ;; esac
+for needle in "${NEEDLES[@]}"; do
   if grep -q "$needle" <<<"$HTML"; then check ok "página contém $needle"; else check falha "página contém $needle"; fi
 done
 
